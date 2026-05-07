@@ -82,6 +82,32 @@ def longest_common_substring(s1: str, s2: str) -> int:
     return max_len
 
 
+def lcs_with_position(s1: str, s2: str) -> tuple:
+    """计算最长公共子串，返回 (长度, 公共子串)"""
+    if not s1 or not s2:
+        return 0, ""
+    n, m = len(s1), len(s2)
+    dp = [[0] * (m + 1) for _ in range(n + 1)]
+    max_len = 0
+    end_i = 0
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            if s1[i - 1] == s2[j - 1]:
+                dp[i][j] = dp[i - 1][j - 1] + 1
+                if dp[i][j] > max_len:
+                    max_len = dp[i][j]
+                    end_i = i
+    substr = s1[end_i - max_len:end_i] if max_len > 0 else ""
+    return max_len, substr
+
+
+def get_residual(source: str, matched: str) -> str:
+    """从 source 中移除 matched 子串，返回残余部分"""
+    if not matched or matched not in source:
+        return source
+    return source.replace(matched, "", 1)
+
+
 def clean_table_name(table_name: str) -> str:
     """清理表名，去除常见后缀"""
     name = table_name.strip()
@@ -106,6 +132,7 @@ def score_item(item: dict, field_name: str, table_name: str) -> tuple:
     # ========== 维度1: 表名匹配 (0~50分) ==========
     table_score = 0.0
     table_detail = ""
+    matched_substr = ""  # 表名中与分类匹配的公共子串
     if table_name:
         clean_table = clean_table_name(table_name)
         level_weights = {
@@ -119,18 +146,19 @@ def score_item(item: dict, field_name: str, table_name: str) -> tuple:
             cls_name = item[level]
             if not clean_table or not cls_name:
                 continue
-            lcs = longest_common_substring(clean_table, cls_name)
-            if lcs >= 2:
-                ratio = lcs / min(len(clean_table), len(cls_name))
+            lcs_len, lcs_str = lcs_with_position(clean_table, cls_name)
+            if lcs_len >= 2:
+                ratio = lcs_len / min(len(clean_table), len(cls_name))
                 level_score = ratio * weight
                 if level_score > table_score:
                     table_score = level_score
-                    best_level = (level, cls_name, lcs, ratio, weight)
+                    best_level = (level, cls_name, lcs_len, ratio, weight, lcs_str)
         if best_level:
-            level, cls_name, lcs, ratio, weight = best_level
+            level, cls_name, lcs_len, ratio, weight, lcs_str = best_level
+            matched_substr = lcs_str
             match_reasons.append(f"表名⇄{level}")
             table_detail = (f"表名\"{clean_table}\" vs {level}\"{cls_name}\": "
-                            f"公共子串{lcs}字, 比例{ratio:.2f} × 权重{weight} = {table_score:.1f}")
+                            f"公共子串\"{lcs_str}\"({lcs_len}字), 比例{ratio:.2f} × 权重{weight} = {table_score:.1f}")
         else:
             table_detail = f"表名\"{clean_table}\" 未匹配任何分类"
     else:
@@ -210,18 +238,79 @@ def score_item(item: dict, field_name: str, table_name: str) -> tuple:
 
     field_score = l4_score + desc_score
 
+    # ========== 维度3: 表名残余辅助匹配 (0~15分) ==========
+    # 将表名中未被分类吃掉的部分（残余）拿出来匹配四级分类和说明
+    residual_score = 0
+    residual_detail = ""
+    residual = ""
+    if table_name and matched_substr:
+        clean_table = clean_table_name(table_name)
+        residual = get_residual(clean_table, matched_substr)
+        if len(residual) >= 2:
+            # 残余部分与说明/四级分类匹配
+            best_residual = None  # (score, detail)
+
+            # 检查残余 vs 四级分类
+            if residual in l4 or l4 in residual:
+                s = 10
+                best_residual = (s, f"表名残余\"{residual}\" ⊂ 四级分类\"{l4}\" 得{s}分")
+            else:
+                lcs_len, lcs_str = lcs_with_position(residual, l4)
+                if lcs_len >= 2:
+                    ratio = lcs_len / min(len(residual), len(l4))
+                    s = ratio * 8
+                    if not best_residual or s > best_residual[0]:
+                        best_residual = (s, f"表名残余\"{residual}\" ⇄ 四级分类\"{l4}\": 公共\"{lcs_str}\" × 8 = {s:.1f}")
+
+            # 检查残余 vs 说明
+            if residual in desc:
+                s = 15
+                if not best_residual or s > best_residual[0]:
+                    best_residual = (s, f"表名残余\"{residual}\" ⊂ 说明 得{s}分")
+            else:
+                desc_tokens = split_description(desc)
+                for token in desc_tokens:
+                    if residual == token:
+                        s = 15
+                        if not best_residual or s > best_residual[0]:
+                            best_residual = (s, f"表名残余\"{residual}\" = 说明词\"{token}\" 得{s}分")
+                    elif residual in token or token in residual:
+                        s = 12
+                        if not best_residual or s > best_residual[0]:
+                            best_residual = (s, f"表名残余\"{residual}\" ⇄ 说明词\"{token}\" 得{s}分")
+                    else:
+                        lcs_len, lcs_str = lcs_with_position(residual, token)
+                        if lcs_len >= 2:
+                            ratio = lcs_len / max(len(residual), len(token))
+                            s = ratio * 10
+                            if not best_residual or s > best_residual[0]:
+                                best_residual = (s, f"表名残余\"{residual}\" ⇄ 说明词\"{token}\": 公共\"{lcs_str}\" × 10 = {s:.1f}")
+
+            if best_residual:
+                residual_score, residual_detail = best_residual
+                match_reasons.append(f"表名残余\"{residual}\"参与匹配")
+            else:
+                residual_detail = f"表名残余\"{residual}\" 未匹配四级分类和说明"
+        else:
+            residual_detail = "表名被分类完全吃掉，无残余"
+    elif table_name and not matched_substr:
+        residual_detail = "表名未匹配任何分类，跳过残余计算"
+    else:
+        residual_detail = "未提供表名"
+    breakdown.append(("表名残余匹配", round(residual_score, 1), 15, residual_detail))
+
     # ========== 协同奖励: 双维度命中 +20 ==========
     synergy_bonus = 0
     synergy_detail = ""
-    if table_name and table_score >= 10 and field_score >= 5:
+    if table_name and table_score >= 10 and (field_score + residual_score) >= 5:
         synergy_bonus = 20
-        synergy_detail = f"表名维度{table_score:.1f} ≥ 10 且 字段维度{field_score:.1f} ≥ 5"
+        synergy_detail = f"表名维度{table_score:.1f} ≥ 10 且 字段+残余维度{field_score + residual_score:.1f} ≥ 5"
         match_reasons.append("双维度命中+20")
     elif table_name:
-        synergy_detail = f"表名维度{table_score:.1f} 或 字段维度{field_score:.1f} 未达标"
+        synergy_detail = f"表名维度{table_score:.1f} 或 字段+残余维度{field_score + residual_score:.1f} 未达标"
     breakdown.append(("双维度协同", synergy_bonus, 20, synergy_detail))
 
-    total = round(table_score + field_score + synergy_bonus, 1)
+    total = round(table_score + field_score + residual_score + synergy_bonus, 1)
     reason_str = " + ".join(match_reasons) if match_reasons else "无直接匹配"
     return total, reason_str, breakdown
 
