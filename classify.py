@@ -95,14 +95,17 @@ def clean_table_name(table_name: str) -> str:
 
 def score_item(item: dict, field_name: str, table_name: str) -> tuple:
     """
-    对单个数据项打分，返回 (总分, 匹配方式描述)
+    对单个数据项打分，返回 (总分, 匹配方式描述, 打分明细)
     - 表名维度 (0~50): 表名与分类路径的 LCS 匹配
     - 字段维度 (0~50): 字段名与 四级分类 + 说明 的匹配
+    - 协同奖励 (0 或 20): 双维度都命中时
     """
     match_reasons = []
+    breakdown = []  # 打分明细
 
     # ========== 维度1: 表名匹配 (0~50分) ==========
     table_score = 0.0
+    table_detail = ""
     if table_name:
         clean_table = clean_table_name(table_name)
         level_weights = {
@@ -118,109 +121,129 @@ def score_item(item: dict, field_name: str, table_name: str) -> tuple:
                 continue
             lcs = longest_common_substring(clean_table, cls_name)
             if lcs >= 2:
-                # 归一化：LCS长度占较短字符串的比例
                 ratio = lcs / min(len(clean_table), len(cls_name))
                 level_score = ratio * weight
                 if level_score > table_score:
                     table_score = level_score
-                    best_level = (level, cls_name, lcs)
+                    best_level = (level, cls_name, lcs, ratio, weight)
         if best_level:
-            level, cls_name, lcs = best_level
-            match_reasons.append(f"表名⇄{level}(共有\"{clean_table[:lcs] if clean_table.startswith(cls_name[:lcs]) else cls_name[:lcs]}\")")
+            level, cls_name, lcs, ratio, weight = best_level
+            match_reasons.append(f"表名⇄{level}")
+            table_detail = (f"表名\"{clean_table}\" vs {level}\"{cls_name}\": "
+                            f"公共子串{lcs}字, 比例{ratio:.2f} × 权重{weight} = {table_score:.1f}")
+        else:
+            table_detail = f"表名\"{clean_table}\" 未匹配任何分类"
     else:
-        table_score = 15  # 没有表名时给中性分
+        table_score = 15
+        table_detail = "未提供表名，给中性分"
+    breakdown.append(("表名维度", round(table_score, 1), 50, table_detail))
 
     # ========== 维度2: 字段名匹配 (0~50分) ==========
-    field_score = 0.0
-    field_reason = ""
-
     # 2a. 与四级分类的匹配 (0~25分)
     l4 = item["四级分类"]
     l4_score = 0
+    l4_detail = ""
     if field_name == l4:
         l4_score = 25
-        field_reason = "字段=四级分类"
+        l4_detail = f"字段名 = 四级分类\"{l4}\""
+        match_reasons.append("字段=四级分类")
     elif field_name in l4:
         l4_score = 20
-        field_reason = f"字段⊂四级分类"
+        l4_detail = f"字段\"{field_name}\" ⊂ 四级分类\"{l4}\""
+        match_reasons.append("字段⊂四级分类")
     elif l4 in field_name:
         l4_score = 18
-        field_reason = f"四级分类⊂字段"
+        l4_detail = f"四级分类\"{l4}\" ⊂ 字段\"{field_name}\""
+        match_reasons.append("四级分类⊂字段")
     else:
         lcs = longest_common_substring(field_name, l4)
         if lcs >= 2:
             ratio = lcs / min(len(field_name), len(l4))
             l4_score = ratio * 15
-            field_reason = f"字段⇄四级分类(共{lcs}字)"
+            l4_detail = f"字段\"{field_name}\" vs 四级分类\"{l4}\": 公共{lcs}字, 比例{ratio:.2f} × 15 = {l4_score:.1f}"
+            match_reasons.append(f"字段⇄四级分类(共{lcs}字)")
+        else:
+            l4_detail = f"字段\"{field_name}\" 与四级分类\"{l4}\"无公共子串"
+    breakdown.append(("字段⇄四级分类", round(l4_score, 1), 25, l4_detail))
 
     # 2b. 与说明的匹配 (0~25分)
     desc = item["说明"]
     desc_score = 0
-    desc_reason = ""
+    desc_detail = ""
     if field_name in desc:
         desc_score = 25
-        desc_reason = "字段⊂说明"
+        desc_detail = f"字段\"{field_name}\" ⊂ 说明"
+        match_reasons.append("字段⊂说明")
     else:
         tokens = split_description(desc)
+        best = None  # (score, detail, reason)
         for token in tokens:
             if token in field_name:
                 ratio = len(token) / len(field_name)
                 s = ratio * 22
-                if s > desc_score:
-                    desc_score = s
-                    desc_reason = f"说明词\"{token}\"⊂字段"
+                if not best or s > best[0]:
+                    best = (s,
+                            f"说明词\"{token}\" ⊂ 字段\"{field_name}\": 比例{ratio:.2f} × 22 = {s:.1f}",
+                            f"说明词\"{token}\"⊂字段")
             elif field_name in token:
                 ratio = len(field_name) / len(token)
                 s = ratio * 22
-                if s > desc_score:
-                    desc_score = s
-                    desc_reason = f"字段⊂说明词\"{token}\""
+                if not best or s > best[0]:
+                    best = (s,
+                            f"字段\"{field_name}\" ⊂ 说明词\"{token}\": 比例{ratio:.2f} × 22 = {s:.1f}",
+                            f"字段⊂说明词\"{token}\"")
             else:
                 lcs = longest_common_substring(token, field_name)
                 if lcs >= 2:
                     ratio = lcs / max(len(token), len(field_name))
                     s = ratio * 15
-                    if s > desc_score:
-                        desc_score = s
-                        desc_reason = f"字段⇄\"{token}\"(共{lcs}字)"
+                    if not best or s > best[0]:
+                        best = (s,
+                                f"字段\"{field_name}\" vs 说明词\"{token}\": 公共{lcs}字, 比例{ratio:.2f} × 15 = {s:.1f}",
+                                f"字段⇄\"{token}\"(共{lcs}字)")
+        if best:
+            desc_score, desc_detail, reason = best
+            match_reasons.append(reason)
+        else:
+            desc_detail = f"字段\"{field_name}\" 与说明任何词均无公共子串"
+    breakdown.append(("字段⇄说明", round(desc_score, 1), 25, desc_detail))
 
     field_score = l4_score + desc_score
-    if field_reason and l4_score > 0:
-        match_reasons.append(field_reason)
-    if desc_reason and desc_score > 0:
-        match_reasons.append(desc_reason)
 
-    # ========== 协同奖励: 表名和字段双命中时额外加分 ==========
+    # ========== 协同奖励: 双维度命中 +20 ==========
     synergy_bonus = 0
+    synergy_detail = ""
     if table_name and table_score >= 10 and field_score >= 5:
         synergy_bonus = 20
+        synergy_detail = f"表名维度{table_score:.1f} ≥ 10 且 字段维度{field_score:.1f} ≥ 5"
         match_reasons.append("双维度命中+20")
+    elif table_name:
+        synergy_detail = f"表名维度{table_score:.1f} 或 字段维度{field_score:.1f} 未达标"
+    breakdown.append(("双维度协同", synergy_bonus, 20, synergy_detail))
 
     total = round(table_score + field_score + synergy_bonus, 1)
     reason_str = " + ".join(match_reasons) if match_reasons else "无直接匹配"
-    return total, reason_str
+    return total, reason_str, breakdown
 
 
 def match_field(field_name: str, table_name: str, index: list) -> list:
     """
     对所有数据项打分并排序，返回超过阈值的候选
     """
-    MIN_SCORE = 20  # 最低分阈值
+    MIN_SCORE = 20
 
     scored = []
     for item in index:
-        score, reason = score_item(item, field_name, table_name)
+        score, reason, breakdown = score_item(item, field_name, table_name)
         if score >= MIN_SCORE:
             scored.append({
                 "item": item,
                 "score": score,
                 "match_type": reason,
+                "breakdown": breakdown,
             })
 
-    # 按分数降序排序
     scored.sort(key=lambda x: x["score"], reverse=True)
-
-    # 只返回前5个，避免结果过多
     return scored[:5]
 
 
@@ -249,9 +272,10 @@ def format_result(match: dict, rank: int) -> str:
     level = item["最低安全级别"]
     level_label = get_security_level_label(level)
     score = match.get("score", 0)
+    breakdown = match.get("breakdown", [])
 
     lines = [
-        f"  匹配方式: {match['match_type']}  |  相关度: {score}分",
+        f"  匹配方式: {match['match_type']}  |  总分: {score}分",
         f"  ┌─────────────────────────────────────────────",
         f"  │ 一级分类: {item['一级分类']}",
         f"  │ 二级分类: {item['二级分类']}",
@@ -263,6 +287,18 @@ def format_result(match: dict, rank: int) -> str:
         f"  │ 说明: {item['说明']}",
         f"  └─────────────────────────────────────────────",
     ]
+
+    # 打分明细
+    if breakdown:
+        lines.append(f"  📊 打分明细:")
+        for name, got, full, detail in breakdown:
+            lines.append(f"     • {name}: {got}/{full}分")
+            if detail:
+                lines.append(f"       └ {detail}")
+        total = sum(b[1] for b in breakdown)
+        lines.append(f"     ─────────────────")
+        lines.append(f"     合计: {total}分")
+
     return "\n".join(lines)
 
 
