@@ -66,64 +66,162 @@ def split_description(desc: str) -> list:
     return [t.strip() for t in tokens if t.strip() and len(t.strip()) >= 2]
 
 
-def match_field(field_name: str, index: list) -> list:
+def longest_common_substring(s1: str, s2: str) -> int:
+    """计算两个字符串的最长公共子串长度"""
+    if not s1 or not s2:
+        return 0
+    n, m = len(s1), len(s2)
+    dp = [[0] * (m + 1) for _ in range(n + 1)]
+    max_len = 0
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            if s1[i - 1] == s2[j - 1]:
+                dp[i][j] = dp[i - 1][j - 1] + 1
+                if dp[i][j] > max_len:
+                    max_len = dp[i][j]
+    return max_len
+
+
+def clean_table_name(table_name: str) -> str:
+    """清理表名，去除常见后缀"""
+    name = table_name.strip()
+    # 去除常见后缀（按长度从长到短）
+    for suffix in ["信息表", "数据表", "明细表", "记录表", "信息", "表"]:
+        if name.endswith(suffix) and len(name) > len(suffix):
+            name = name[: -len(suffix)]
+            break
+    return name
+
+
+def score_item(item: dict, field_name: str, table_name: str) -> tuple:
     """
-    根据字段名模糊匹配数据项
-    匹配策略：
-    1. 精确匹配四级分类名称
-    2. 字段名出现在说明中（输入是说明的子串）
-    3. 说明中的词出现在字段名中（说明词是输入的子串，反向包含）
-    4. 字段名与四级分类名称部分匹配
-    5. 关键词拆分匹配说明
+    对单个数据项打分，返回 (总分, 匹配方式描述)
+    - 表名维度 (0~50): 表名与分类路径的 LCS 匹配
+    - 字段维度 (0~50): 字段名与 四级分类 + 说明 的匹配
     """
-    results = []
+    match_reasons = []
 
-    # 1. 精确匹配
-    for item in index:
-        if field_name == item["四级分类"]:
-            results.append({"item": item, "match_type": "精确匹配"})
+    # ========== 维度1: 表名匹配 (0~50分) ==========
+    table_score = 0.0
+    if table_name:
+        clean_table = clean_table_name(table_name)
+        level_weights = {
+            "一级分类": 30,
+            "二级分类": 45,
+            "三级分类": 50,
+            "四级分类": 40,
+        }
+        best_level = None
+        for level, weight in level_weights.items():
+            cls_name = item[level]
+            if not clean_table or not cls_name:
+                continue
+            lcs = longest_common_substring(clean_table, cls_name)
+            if lcs >= 2:
+                # 归一化：LCS长度占较短字符串的比例
+                ratio = lcs / min(len(clean_table), len(cls_name))
+                level_score = ratio * weight
+                if level_score > table_score:
+                    table_score = level_score
+                    best_level = (level, cls_name, lcs)
+        if best_level:
+            level, cls_name, lcs = best_level
+            match_reasons.append(f"表名⇄{level}(共有\"{clean_table[:lcs] if clean_table.startswith(cls_name[:lcs]) else cls_name[:lcs]}\")")
+    else:
+        table_score = 15  # 没有表名时给中性分
 
-    if results:
-        return results
+    # ========== 维度2: 字段名匹配 (0~50分) ==========
+    field_score = 0.0
+    field_reason = ""
 
-    # 2. 字段名出现在说明中（输入是说明的子串）
-    for item in index:
-        if field_name in item["说明"]:
-            results.append({"item": item, "match_type": "说明匹配"})
+    # 2a. 与四级分类的匹配 (0~25分)
+    l4 = item["四级分类"]
+    l4_score = 0
+    if field_name == l4:
+        l4_score = 25
+        field_reason = "字段=四级分类"
+    elif field_name in l4:
+        l4_score = 20
+        field_reason = f"字段⊂四级分类"
+    elif l4 in field_name:
+        l4_score = 18
+        field_reason = f"四级分类⊂字段"
+    else:
+        lcs = longest_common_substring(field_name, l4)
+        if lcs >= 2:
+            ratio = lcs / min(len(field_name), len(l4))
+            l4_score = ratio * 15
+            field_reason = f"字段⇄四级分类(共{lcs}字)"
 
-    if results:
-        return results
-
-    # 3. 说明中的词出现在字段名中（反向包含）
-    # 例如: 输入"手机号" 包含说明中的词"手机"
-    for item in index:
-        tokens = split_description(item["说明"])
+    # 2b. 与说明的匹配 (0~25分)
+    desc = item["说明"]
+    desc_score = 0
+    desc_reason = ""
+    if field_name in desc:
+        desc_score = 25
+        desc_reason = "字段⊂说明"
+    else:
+        tokens = split_description(desc)
         for token in tokens:
             if token in field_name:
-                results.append({"item": item, "match_type": f"反向匹配(说明词\"{token}\"⊂输入)"})
-                break
+                ratio = len(token) / len(field_name)
+                s = ratio * 22
+                if s > desc_score:
+                    desc_score = s
+                    desc_reason = f"说明词\"{token}\"⊂字段"
+            elif field_name in token:
+                ratio = len(field_name) / len(token)
+                s = ratio * 22
+                if s > desc_score:
+                    desc_score = s
+                    desc_reason = f"字段⊂说明词\"{token}\""
+            else:
+                lcs = longest_common_substring(token, field_name)
+                if lcs >= 2:
+                    ratio = lcs / max(len(token), len(field_name))
+                    s = ratio * 15
+                    if s > desc_score:
+                        desc_score = s
+                        desc_reason = f"字段⇄\"{token}\"(共{lcs}字)"
 
-    if results:
-        return results
+    field_score = l4_score + desc_score
+    if field_reason and l4_score > 0:
+        match_reasons.append(field_reason)
+    if desc_reason and desc_score > 0:
+        match_reasons.append(desc_reason)
 
-    # 4. 部分匹配四级分类名称
+    # ========== 协同奖励: 表名和字段双命中时额外加分 ==========
+    synergy_bonus = 0
+    if table_name and table_score >= 10 and field_score >= 5:
+        synergy_bonus = 20
+        match_reasons.append("双维度命中+20")
+
+    total = round(table_score + field_score + synergy_bonus, 1)
+    reason_str = " + ".join(match_reasons) if match_reasons else "无直接匹配"
+    return total, reason_str
+
+
+def match_field(field_name: str, table_name: str, index: list) -> list:
+    """
+    对所有数据项打分并排序，返回超过阈值的候选
+    """
+    MIN_SCORE = 20  # 最低分阈值
+
+    scored = []
     for item in index:
-        if field_name in item["四级分类"] or item["四级分类"] in field_name:
-            results.append({"item": item, "match_type": "模糊匹配"})
+        score, reason = score_item(item, field_name, table_name)
+        if score >= MIN_SCORE:
+            scored.append({
+                "item": item,
+                "score": score,
+                "match_type": reason,
+            })
 
-    if results:
-        return results
+    # 按分数降序排序
+    scored.sort(key=lambda x: x["score"], reverse=True)
 
-    # 5. 关键词拆分匹配说明
-    # 对于较长的字段名，尝试拆分后匹配
-    keywords = extract_keywords(field_name)
-    for item in index:
-        for kw in keywords:
-            if len(kw) >= 2 and kw in item["说明"]:
-                results.append({"item": item, "match_type": f"关键词匹配({kw})"})
-                break
-
-    return results
+    # 只返回前5个，避免结果过多
+    return scored[:5]
 
 
 def extract_keywords(text: str) -> list:
@@ -145,14 +243,15 @@ def extract_keywords(text: str) -> list:
     return keywords
 
 
-def format_result(match: dict) -> str:
+def format_result(match: dict, rank: int) -> str:
     """格式化单条匹配结果"""
     item = match["item"]
     level = item["最低安全级别"]
     level_label = get_security_level_label(level)
+    score = match.get("score", 0)
 
     lines = [
-        f"  匹配方式: {match['match_type']}",
+        f"  匹配方式: {match['match_type']}  |  相关度: {score}分",
         f"  ┌─────────────────────────────────────────────",
         f"  │ 一级分类: {item['一级分类']}",
         f"  │ 二级分类: {item['二级分类']}",
@@ -186,7 +285,7 @@ def classify(input_str: str, index: list) -> None:
         print(f"  输入: {field_name}")
     print(f"{'='*50}")
 
-    results = match_field(field_name, index)
+    results = match_field(field_name, table_name, index)
 
     if not results:
         print(f"\n  ⚠ 未找到与 \"{field_name}\" 匹配的数据分类")
@@ -196,10 +295,10 @@ def classify(input_str: str, index: list) -> None:
         print(f"    - 使用 --list 查看所有可用的数据项")
         return
 
-    print(f"\n  找到 {len(results)} 条匹配结果:\n")
+    print(f"\n  找到 {len(results)} 条匹配结果（按相关度排序）:\n")
     for i, match in enumerate(results, 1):
         print(f"  [{i}]")
-        print(format_result(match))
+        print(format_result(match, i))
         print()
 
 
