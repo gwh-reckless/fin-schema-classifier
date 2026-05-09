@@ -23,12 +23,18 @@ import math
 from collections import Counter
 from typing import Optional
 
+import jieba
+# 关闭 jieba 初始化日志
+jieba.setLogLevel(60)
+
 
 # 停用词：高频通用词，不参与打分
 STOPWORDS = {
     "信息", "数据", "表", "字段", "管理", "业务", "类型",
     "基本", "相关", "一般", "综合", "普通", "主要", "包括",
-    "以及", "其他", "等等",
+    "以及", "其他", "等等", "等",
+    # 单字噪声
+    "的", "和", "与", "及", "或", "等", "号", "日", "月", "年",
 }
 
 
@@ -58,30 +64,85 @@ def build_index(rules: list) -> list:
     return index
 
 
+def load_custom_dict(index: list) -> None:
+    """
+    从 level.json 提取专有词汇，加入 jieba 自定义词典
+    注意：只加短的专有名词（2-4字），避免长复合词阻止子词匹配
+    """
+    custom_terms = set()
+
+    for item in index:
+        # 从说明中抽取短词作为候选
+        desc = item.get("说明", "")
+        for token in re.split(r'[，、；。：（）/\s,;:()]+', desc):
+            token = token.strip()
+            # 只收 2-4 字的短词，且不以"等"结尾
+            if 2 <= len(token) <= 4 and not token.endswith("等"):
+                custom_terms.add(token)
+
+    # 手工加入业务高频专有名词（2-4字）
+    domain_terms = [
+        "反洗钱", "可疑交易", "黑名单", "白名单", "风险偏好",
+        "信用卡", "借记卡", "准备金", "再贷款", "再贴现",
+        "最低还款", "账户余额", "交易流水", "交易对手",
+        "身份证", "身份鉴别", "生物特征",
+        "指纹", "虹膜", "人脸", "声纹",
+        "个人信贷", "企业信贷",
+        "国库", "金银", "钞票",
+        "代理人", "代收代付", "委托贷款",
+        "托管业务", "投资银行",
+        "再保险", "理赔", "核保", "保全",
+        "信托产品", "信托合同",
+    ]
+    for t in domain_terms:
+        custom_terms.add(t)
+
+    for term in custom_terms:
+        if term not in STOPWORDS:
+            jieba.add_word(term, freq=10000)
+
+
 def tokenize(text: str) -> list:
     """
-    中文字符级 bigram 分词
-    例如 "反洗钱可疑交易" → ["反洗", "洗钱", "钱可", "可疑", "疑交", "交易"]
-    过滤标点和空白
+    使用 jieba 分词；对过长的未登录词回退到 bigram
+    例如:
+      "反洗钱可疑交易表.黑名单类型" → ["反洗钱", "可疑交易", "黑名单", "类型"]
+      (若 jieba 切不出来，则 bigram 兜底)
     """
     if not text:
         return []
-    # 只保留中文、英文、数字
+    # 只保留中文、字母、数字
     clean = re.sub(r'[^\u4e00-\u9fff\w]+', '', text)
-    if len(clean) < 2:
-        return [clean] if clean else []
+    if not clean:
+        return []
+
     tokens = []
-    # bigram
-    for i in range(len(clean) - 1):
-        tokens.append(clean[i:i + 2])
-    # 单字也保留一份（给短查询兜底），但权重由 IDF 自动调节
+    for word in jieba.lcut(clean):
+        word = word.strip()
+        if not word:
+            continue
+        # 单字词：保留（IDF 会自行调节）
+        if len(word) == 1:
+            tokens.append(word)
+        # 多字词：保留原词
+        elif len(word) <= 6:
+            tokens.append(word)
+        else:
+            # 超长未登录词回退 bigram
+            for i in range(len(word) - 1):
+                tokens.append(word[i:i + 2])
     return tokens
 
 
 def build_bm25_index(index: list) -> dict:
     """
     为所有数据项构建 BM25 文档索引
-    每条数据项作为一个文档，文档内容 = 四级分类(权重3) + 三级分类 + 二级分类 + 一级分类 + 说明(权重2)
+    权重策略（通过重复次数放大主题词的 TF）:
+      - 四级分类 × 4  (最具体，权重最大)
+      - 三级分类 × 2  (主题继承)
+      - 二级分类 × 1
+      - 一级分类 × 1
+      - 说明    × 2  (实际业务语义)
     返回:
       - docs: 每个文档的词频 Counter
       - df:   每个词的文档频率
@@ -91,10 +152,9 @@ def build_bm25_index(index: list) -> dict:
     docs = []
     df = Counter()
     for item in index:
-        # 加权拼接：四级分类最重要，重复3次；说明重复2次
         text = (
-            (item["四级分类"] + " ") * 3 +
-            item["三级分类"] + " " +
+            (item["四级分类"] + " ") * 4 +
+            (item["三级分类"] + " ") * 2 +
             item["二级分类"] + " " +
             item["一级分类"] + " " +
             (item["说明"] + " ") * 2
@@ -235,8 +295,9 @@ def clean_table_name(table_name: str) -> str:
 def score_item(item: dict, doc_idx: int, field_name: str, table_name: str,
                bm25_idx: dict) -> tuple:
     """
-    基于 BM25 的相关度打分
-    查询构造: 字段名 + 表名(去后缀)，字段名权重更高（重复2次）
+    混合打分: BM25(语义相关) + 结构化匹配(精确位置)
+    - BM25 主导相关度排序（覆盖广度）
+    - 结构化信号作为加权修正（覆盖精度）
     返回 (总分, 匹配方式描述, 打分明细)
     """
     match_reasons = []
@@ -244,16 +305,15 @@ def score_item(item: dict, doc_idx: int, field_name: str, table_name: str,
 
     clean_table = clean_table_name(table_name) if table_name else ""
 
-    # 构造查询 tokens：字段名贡献2倍，表名贡献1倍
+    # ========== 核心1: BM25 语义分 ==========
     field_tokens = tokenize(field_name)
     table_tokens = tokenize(clean_table) if clean_table else []
-    # 字段名重复一次，加强字段权重
+    # 字段名权重2倍，表名权重1倍
     query_tokens = field_tokens + field_tokens + table_tokens
 
-    # 核心: BM25 分数
     bm25, contributions = bm25_score(query_tokens, doc_idx, bm25_idx)
 
-    # 展示查询词的 IDF（让用户看到哪些词是"稀有"词）
+    # 查询词 IDF 展示
     query_terms_idf = []
     seen = set()
     for t in field_tokens + table_tokens:
@@ -264,39 +324,140 @@ def score_item(item: dict, doc_idx: int, field_name: str, table_name: str,
         source = "字段" if t in field_tokens else "表名"
         query_terms_idf.append((t, round(idf, 2), source))
     query_terms_idf.sort(key=lambda x: x[1], reverse=True)
-
-    # breakdown: 查询词 IDF 分布
     idf_desc = "; ".join([f"\"{t}\"({src},IDF={idf})" for t, idf, src in query_terms_idf[:6]])
     breakdown.append(("查询词IDF(越高越稀有)", "-", "-", idf_desc or "无有效查询词"))
 
-    # breakdown: 命中词贡献
     if contributions:
         hit_desc = "; ".join([f"\"{t}\"(IDF={idf},TF={tf})→{contrib:.2f}分"
                               for t, idf, tf, contrib in contributions[:5]])
         breakdown.append(("BM25命中词贡献", round(bm25, 2), "-", hit_desc))
-        # 把贡献最大的词放进 match_reasons
         top_terms = [c[0] for c in contributions[:3]]
         match_reasons.append(f"命中稀有词: {', '.join(top_terms)}")
     else:
         breakdown.append(("BM25命中词贡献", 0, "-", "未命中任何查询词"))
 
-    # 加成1: 字段名 = 四级分类 (精确匹配，直接奖励)
-    exact_bonus = 0
-    exact_detail = ""
     l4 = item["四级分类"]
-    if field_name == l4:
-        exact_bonus = 5.0
-        exact_detail = f"字段名 = 四级分类\"{l4}\" +5"
-        match_reasons.append("字段=四级分类")
-    elif field_name and field_name in l4:
-        exact_bonus = 2.0
-        exact_detail = f"字段 ⊂ 四级分类\"{l4}\" +2"
-    elif l4 and l4 in field_name:
-        exact_bonus = 1.5
-        exact_detail = f"四级分类\"{l4}\" ⊂ 字段 +1.5"
-    breakdown.append(("精确匹配加成", exact_bonus, 5, exact_detail or "无"))
+    desc = item["说明"]
 
-    total = round(bm25 + exact_bonus, 2)
+    # ========== 结构化信号1: 字段 vs 四级分类 (最多+10) ==========
+    l4_bonus = 0
+    l4_detail = ""
+    if field_name and l4:
+        if field_name == l4:
+            l4_bonus = 10
+            l4_detail = f"字段名 = 四级分类\"{l4}\""
+            match_reasons.append("字段=四级分类")
+        elif field_name in l4:
+            l4_bonus = 7
+            l4_detail = f"字段\"{field_name}\" ⊂ 四级分类\"{l4}\""
+            match_reasons.append("字段⊂四级分类")
+        elif l4 in field_name:
+            l4_bonus = 6
+            l4_detail = f"四级分类\"{l4}\" ⊂ 字段\"{field_name}\""
+        else:
+            lcs_len, lcs_str = lcs_with_position(field_name, l4)
+            if lcs_len >= 2:
+                ratio = lcs_len / min(len(field_name), len(l4))
+                l4_bonus = round(ratio * 4, 2)
+                l4_detail = f"字段⇄四级分类 公共\"{lcs_str}\"({lcs_len}字) × 4 = {l4_bonus}"
+    breakdown.append(("字段⇄四级分类加成", l4_bonus, 10, l4_detail or "无"))
+
+    # ========== 结构化信号2: 字段 vs 说明 (最多+6) ==========
+    desc_bonus = 0
+    desc_detail = ""
+    if field_name and desc:
+        if field_name in desc:
+            desc_bonus = 6
+            desc_detail = f"字段\"{field_name}\" ⊂ 说明"
+            match_reasons.append("字段⊂说明")
+        else:
+            desc_words = re.split(r'[，、。；：（）/\s,;:()]+', desc)
+            best_lcs = 0
+            best_word = ""
+            best_str = ""
+            for w in desc_words:
+                w = w.strip()
+                if len(w) < 2:
+                    continue
+                lcs_len, lcs_str = lcs_with_position(field_name, w)
+                if lcs_len > best_lcs:
+                    best_lcs = lcs_len
+                    best_word = w
+                    best_str = lcs_str
+            if best_lcs >= 2:
+                ratio = best_lcs / max(len(field_name), len(best_word))
+                desc_bonus = round(ratio * 4, 2)
+                desc_detail = f"字段⇄说明词\"{best_word}\" 公共\"{best_str}\"({best_lcs}字) × 4 = {desc_bonus}"
+    breakdown.append(("字段⇄说明加成", desc_bonus, 6, desc_detail or "无"))
+
+    # ========== 结构化信号3: 表名 vs 分类路径 LCS (最多+5) ==========
+    table_bonus = 0
+    table_detail = ""
+    matched_substr = ""
+    if clean_table:
+        level_weights = {
+            "一级分类": 2.5,
+            "二级分类": 4.0,
+            "三级分类": 5.0,
+            "四级分类": 3.5,
+        }
+        best = None
+        for level, weight in level_weights.items():
+            cls_name = item[level]
+            if not cls_name:
+                continue
+            lcs_len, lcs_str = lcs_with_position(clean_table, cls_name)
+            if lcs_len >= 2:
+                # 比例 = 公共长度 / max(表名,分类名长度)
+                # 这样"客户=客户"得1.0分；"客户⊂客户服务信息"只得0.33
+                ratio = lcs_len / max(len(clean_table), len(cls_name))
+                s = ratio * weight
+                if not best or s > best[0]:
+                    best = (s, level, cls_name, lcs_len, lcs_str, weight, ratio)
+        if best:
+            table_bonus = round(best[0], 2)
+            matched_substr = best[4]
+            table_detail = (f"表名\"{clean_table}\" ⇄ {best[1]}\"{best[2]}\" "
+                            f"公共\"{best[4]}\"({best[3]}字), 比例{best[6]:.2f} × {best[5]} = {table_bonus}")
+            match_reasons.append(f"表名⇄{best[1]}")
+    breakdown.append(("表名⇄分类加成", table_bonus, 5, table_detail or "无"))
+
+    # ========== 结构化信号4: 表名残余 vs 说明 (最多+4) ==========
+    residual_bonus = 0
+    residual_detail = ""
+    if clean_table and matched_substr:
+        residual = get_residual(clean_table, matched_substr)
+        if len(residual) >= 2:
+            if residual in desc:
+                residual_bonus = 4
+                residual_detail = f"表名残余\"{residual}\" ⊂ 说明"
+                match_reasons.append(f"残余\"{residual}\"⊂说明")
+            elif residual in l4 or l4 in residual:
+                residual_bonus = 3
+                residual_detail = f"表名残余\"{residual}\" ⇄ 四级分类"
+            else:
+                desc_words = re.split(r'[，、。；：（）/\s,;:()]+', desc)
+                best_r = 0
+                best_rw = ""
+                for w in desc_words:
+                    w = w.strip()
+                    if len(w) < 2:
+                        continue
+                    lcs_len, lcs_str = lcs_with_position(residual, w)
+                    if lcs_len > best_r:
+                        best_r = lcs_len
+                        best_rw = w
+                if best_r >= 2:
+                    ratio = best_r / max(len(residual), len(best_rw))
+                    residual_bonus = round(ratio * 3, 2)
+                    residual_detail = f"表名残余\"{residual}\" ⇄ 说明词\"{best_rw}\" × 3 = {residual_bonus}"
+    breakdown.append(("表名残余⇄说明加成", residual_bonus, 4, residual_detail or "无"))
+
+    # ========== 汇总 ==========
+    structural = l4_bonus + desc_bonus + table_bonus + residual_bonus
+    total = round(bm25 + structural, 2)
+    breakdown.append(("结构化加成合计", round(structural, 2), 25, f"BM25({bm25:.2f}) + 结构化({structural:.2f})"))
+
     reason_str = " + ".join(match_reasons) if match_reasons else "BM25低分"
     return total, reason_str, breakdown
 
@@ -516,6 +677,8 @@ def main():
 
     rules = load_rules(json_path)
     index = build_index(rules)
+    # 先加载自定义词典，再构建 BM25 索引（保证分词一致）
+    load_custom_dict(index)
     bm25_idx = build_bm25_index(index)
 
     # 命令行参数处理
