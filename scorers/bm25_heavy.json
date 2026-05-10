@@ -1,0 +1,11 @@
+{
+  "name": "bm25-heavy",
+  "description": "BM25×2 + 结构化信号×0.5, 让稀有词更主导排序",
+  "tokenizer": "jieba",
+  "signals": [
+    { "type": "bm25", "weight": 2.0 },
+    { "type": "l4_match", "weight": 0.5 },
+    { "type": "desc_match", "weight": 0.5 },
+    { "type": "table_match", "weight": 0.5 }
+  ]
+}

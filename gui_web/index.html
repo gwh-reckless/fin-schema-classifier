@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>金融数据分级分类</title>
+<link rel="icon" type="image/png" href="icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header>
+  <div class="hd-inner">
+    <img src="icon.png" class="hd-icon" alt="icon"/>
+    <div class="hd-title">
+      <h1>金融业数据分级分类工具</h1>
+      <div class="sub">基于 JR/T 0197—2020 附录A</div>
+    </div>
+    <button id="btnAbout" class="hd-about" title="关于">关于</button>
+  </div>
+</header>
+
+<main>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="single">单条分类</button>
+    <button class="tab" data-tab="batch">批量导入</button>
+    <button class="tab" data-tab="search">数据项检索</button>
+  </nav>
+
+  <!-- ============ 单条分类 ============ -->
+  <div class="tab-panel active" data-tab="single">
+    <section class="panel">
+      <div class="panel-body">
+        <div class="field-row">
+          <div class="field grow">
+            <label>输入格式：表名.字段名（例如 客户表.手机号）</label>
+            <input id="query" type="text" placeholder="客户表.手机号"
+                   autofocus autocomplete="off"/>
+          </div>
+          <div class="field w-180">
+            <label>评分方案</label>
+            <select id="scorer"></select>
+          </div>
+          <div class="field w-90">
+            <label>返回数</label>
+            <input id="topN" type="number" value="5" min="1" max="20"/>
+          </div>
+          <div class="field w-auto">
+            <label>&nbsp;</label>
+            <button id="btnClassify" class="btn-primary">分类</button>
+          </div>
+        </div>
+        <div id="scorerHint" class="hint"></div>
+      </div>
+    </section>
+
+    <section id="resultsPanel" class="panel hidden">
+      <div class="panel-header">
+        <span id="resultsTitle">匹配结果</span>
+        <span id="resultsMeta" class="muted"></span>
+      </div>
+      <div id="results" class="panel-body"></div>
+    </section>
+  </div>
+
+  <!-- ============ 批量导入 ============ -->
+  <div class="tab-panel" data-tab="batch">
+
+    <!-- Step 1: 选文件 -->
+    <section class="panel">
+      <div class="panel-header">
+        <span>① 选择 Excel 文件</span>
+      </div>
+      <div class="panel-body">
+        <div class="field-row">
+          <div class="field grow">
+            <label>文件路径</label>
+            <input id="excelPath" type="text" readonly placeholder="点击右侧按钮选择 .xlsx 文件"/>
+          </div>
+          <div class="field w-auto">
+            <label>&nbsp;</label>
+            <button id="btnPickExcel" class="btn-secondary">选择文件</button>
+          </div>
+        </div>
+        <div class="hint">
+          Excel 第 1 行必须是表头，其余行为数据。需要至少包含"表名"和"字段名"两列。
+        </div>
+      </div>
+    </section>
+
+    <!-- Step 2: 映射列 -->
+    <section id="mappingPanel" class="panel hidden">
+      <div class="panel-header">
+        <span>② 列映射与预览</span>
+        <span id="previewMeta" class="muted"></span>
+      </div>
+      <div class="panel-body">
+        <div class="field-row">
+          <div class="field grow">
+            <label>表名所在列</label>
+            <select id="tableCol"></select>
+          </div>
+          <div class="field grow">
+            <label>字段名所在列</label>
+            <select id="fieldCol"></select>
+          </div>
+          <div class="field grow">
+            <label>评分方案</label>
+            <select id="batchScorer"></select>
+          </div>
+        </div>
+
+        <div class="preview-wrap">
+          <table id="previewTable" class="preview-table"></table>
+        </div>
+
+        <div class="field-row" style="margin-top: 12px;">
+          <button id="btnStartBatch" class="btn-primary">开始处理</button>
+          <button id="btnCancelBatch" class="btn-secondary hidden">取消</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Step 3: 进度 -->
+    <section id="progressPanel" class="panel hidden">
+      <div class="panel-header">
+        <span>③ 处理进度</span>
+        <span id="progressMeta" class="muted"></span>
+      </div>
+      <div class="panel-body">
+        <div class="progress-bar">
+          <div id="progressBar" class="progress-fill" style="width: 0%"></div>
+        </div>
+        <div id="progressText" class="hint">准备中…</div>
+      </div>
+    </section>
+
+    <!-- Step 4: 人工复核 -->
+    <section id="reviewPanel" class="panel hidden">
+      <div class="panel-header">
+        <span>④ 人工复核与导出</span>
+        <span class="flex-row">
+          <span id="reviewMeta" class="muted"></span>
+          <button id="btnExport" class="btn-primary small">导出 Excel</button>
+        </span>
+      </div>
+      <div class="panel-body review-body">
+
+        <div class="review-toolbar">
+          <input id="reviewFilter" type="text" placeholder="筛选 表名/字段名/分类..." class="inline-search grow"/>
+          <label class="check-label">
+            <input type="checkbox" id="filterUnconfirmed"/>
+            只看未匹配
+          </label>
+          <span id="exportHint" class="muted"></span>
+        </div>
+
+        <div id="reviewList" class="review-list"></div>
+
+      </div>
+    </section>
+
+  </div>
+
+  <!-- ============ 数据项检索 ============ -->
+  <div class="tab-panel" data-tab="search">
+    <section class="panel">
+      <div class="panel-header">
+        <span>关键词检索</span>
+        <input id="searchBox" type="text" placeholder="输入关键词搜索 说明/分类" class="inline-search"/>
+      </div>
+      <div id="searchResults" class="panel-body"></div>
+    </section>
+  </div>
+
+</main>
+
+<footer class="app-footer">
+  © 国维皓 · 天津市赛唯思尤信息技术有限公司 ·
+  <a href="mailto:guoweihao_shanke@163.com" class="footer-link">guoweihao_shanke@163.com</a> ·
+  <span class="footer-wx">微信 17806230551</span>
+</footer>
+
+<div id="toast" class="toast"></div>
+
+<!-- 关于对话框 -->
+<div id="aboutModal" class="modal hidden">
+  <div class="modal-backdrop"></div>
+  <div class="modal-content about-box">
+    <div class="modal-header">
+      <span>关于本工具</span>
+      <button class="modal-close" data-close>×</button>
+    </div>
+    <div class="modal-body about-body">
+      <div class="about-title">金融业数据分级分类工具</div>
+      <div class="about-sub">基于 JR/T 0197—2020 附录A</div>
+
+      <div class="about-sec">
+        <div class="about-sec-title">功能简介</div>
+        <div class="about-sec-body">
+          依据《金融数据安全 数据安全分级指南》对输入的 <code>表名.字段名</code>
+          自动推荐一~四级分类及最低安全级别。支持单条查询、Excel 批量导入、
+          人工复核与自定义评分方案。
+        </div>
+      </div>
+
+      <div class="about-sec">
+        <div class="about-sec-title">作者信息</div>
+        <table class="about-info">
+          <tr><th>作者</th><td>国维皓</td></tr>
+          <tr><th>单位</th><td>天津市赛唯思尤信息技术有限公司</td></tr>
+          <tr><th>邮箱</th><td><a href="mailto:guoweihao_shanke@163.com">guoweihao_shanke@163.com</a></td></tr>
+          <tr><th>微信</th><td>17806230551</td></tr>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 手动检索分类项的模态框 -->
+<div id="pickerModal" class="modal hidden">
+  <div class="modal-backdrop"></div>
+  <div class="modal-content">
+    <div class="modal-header">
+      <span>为 <span id="pickerTarget" class="highlight"></span> 手动指定分类</span>
+      <button class="modal-close" data-close>×</button>
+    </div>
+    <div class="modal-body">
+      <input id="pickerSearch" type="text" placeholder="输入关键词检索 说明/分类..." class="inline-search w-full"/>
+      <div id="pickerResults" class="picker-results"></div>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+
+</body>
+</html>

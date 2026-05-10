@@ -1,0 +1,17 @@
+{
+  "name": "v1-substring",
+  "description": "V1 - 简单子串匹配(精确/说明/四级分类)",
+  "min_score": 1,
+  "signals": [
+    {
+      "type": "substring",
+      "weight": 1.0,
+      "config": {
+        "max_score": 100,
+        "exact_l4": 100,
+        "field_in_desc": 70,
+        "l4_fuzzy": 40
+      }
+    }
+  ]
+}

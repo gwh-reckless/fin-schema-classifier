@@ -1,0 +1,28 @@
+{
+  "name": "hybrid-default",
+  "description": "BM25(jieba) + 结构化加成 [推荐]",
+  "tokenizer": "jieba",
+  "signals": [
+    {
+      "type": "bm25",
+      "weight": 1.0,
+      "config": {
+        "field_weight": 2,
+        "table_weight": 1,
+        "k1": 1.5,
+        "b": 0.75,
+        "doc_weights": {
+          "四级分类": 4,
+          "三级分类": 2,
+          "二级分类": 1,
+          "一级分类": 1,
+          "说明": 2
+        }
+      }
+    },
+    { "type": "l4_match", "weight": 1.0 },
+    { "type": "desc_match", "weight": 1.0 },
+    { "type": "table_match", "weight": 1.0 },
+    { "type": "residual_match", "weight": 1.0 }
+  ]
+}

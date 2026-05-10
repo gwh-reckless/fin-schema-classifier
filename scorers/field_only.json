@@ -1,0 +1,17 @@
+{
+  "name": "field-only",
+  "description": "只看字段，忽略表名。适合表名噪声大的场景",
+  "tokenizer": "jieba",
+  "signals": [
+    {
+      "type": "bm25",
+      "weight": 1.0,
+      "config": {
+        "field_weight": 2,
+        "table_weight": 0
+      }
+    },
+    { "type": "l4_match", "weight": 1.0 },
+    { "type": "desc_match", "weight": 1.0 }
+  ]
+}

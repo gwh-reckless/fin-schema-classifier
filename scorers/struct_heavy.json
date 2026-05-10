@@ -1,0 +1,34 @@
+{
+  "name": "struct-heavy",
+  "description": "BM25×0.5 + 结构化信号×2, 适合字段名与分类名对齐较好的场景",
+  "tokenizer": "jieba",
+  "signals": [
+    { "type": "bm25", "weight": 0.5 },
+    {
+      "type": "l4_match",
+      "weight": 2.0,
+      "config": {
+        "max_score": 15,
+        "exact_score": 15,
+        "field_in_l4": 12,
+        "l4_in_field": 10,
+        "lcs_coefficient": 5
+      }
+    },
+    { "type": "desc_match", "weight": 2.0 },
+    {
+      "type": "table_match",
+      "weight": 2.0,
+      "config": {
+        "max_score": 10,
+        "level_weights": {
+          "一级分类": 5,
+          "二级分类": 7,
+          "三级分类": 10,
+          "四级分类": 7
+        },
+        "ratio_denominator": "max"
+      }
+    }
+  ]
+}
